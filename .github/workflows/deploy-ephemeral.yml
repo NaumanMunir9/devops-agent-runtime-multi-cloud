@@ -1,0 +1,121 @@
+name: Deploy — Fly.io Ephemeral Sandbox
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+    inputs:
+      agent_name:
+        description: "Agent name"
+        required: true
+        type: string
+      image_uri:
+        description: "Full OCI image URI"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write   # Post PR comment with sandbox URL
+
+env:
+  FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+jobs:
+  # ── Deploy sandbox on PR open / push ──────────────────────────────────────
+  deploy-sandbox:
+    name: Deploy PR sandbox → Fly.io
+    runs-on: ubuntu-latest
+    if: github.event.action != 'closed'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Derive app name from PR number
+        id: app
+        run: |
+          PR_NUM="${{ github.event.number }}"
+          # Fly.io app names: lowercase, max 30 chars
+          AGENT="${{ github.event.inputs.agent_name || 'agent' }}"
+          APP_NAME="pr-${PR_NUM}-${AGENT}"
+          APP_NAME="${APP_NAME:0:30}"   # Truncate to Fly.io limit
+          echo "name=$APP_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Create Fly.io app (idempotent)
+        run: |
+          fly apps list --json | \
+            jq -e ".[] | select(.Name==\"${{ steps.app.outputs.name }}\")" \
+            >/dev/null 2>&1 || \
+          fly apps create "${{ steps.app.outputs.name }}" \
+            --org "${FLY_ORG:-personal}"
+
+      - name: Deploy sandbox image
+        run: |
+          IMAGE="${{ github.event.inputs.image_uri }}"
+          # If triggered by PR push without workflow_dispatch, use latest main image
+          if [[ -z "$IMAGE" ]]; then
+            IMAGE="${{ secrets.SANDBOX_IMAGE_FALLBACK }}"
+          fi
+          fly deploy \
+            --app    "${{ steps.app.outputs.name }}" \
+            --image  "$IMAGE" \
+            --config fly.toml \
+            --ha=false \
+            --strategy immediate
+
+      - name: Get sandbox URL
+        id: sandbox-url
+        run: |
+          URL=$(fly status --app "${{ steps.app.outputs.name }}" --json | \
+            jq -r '.Hostname // "unknown"')
+          echo "url=https://${URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Comment sandbox URL on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const body = `### 🚀 Sandbox deployed on Fly.io
+            | | |
+            |---|---|
+            | **App** | \`${{ steps.app.outputs.name }}\` |
+            | **URL** | ${{ steps.sandbox-url.outputs.url }} |
+            | **Image** | \`${{ github.event.inputs.image_uri || '(fallback)' }}\` |
+
+            Sandbox auto-stops when idle (\`auto_stop_machines = true\`).
+            It will be destroyed when this PR is closed.`;
+
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body
+            });
+
+  # ── Tear down sandbox on PR close ─────────────────────────────────────────
+  teardown-sandbox:
+    name: Destroy PR sandbox on close
+    runs-on: ubuntu-latest
+    if: github.event.action == 'closed'
+
+    steps:
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Derive and destroy app
+        run: |
+          PR_NUM="${{ github.event.number }}"
+          APP_NAME="pr-${PR_NUM}-agent"
+          APP_NAME="${APP_NAME:0:30}"
+
+          if fly apps list --json | jq -e ".[] | select(.Name==\"$APP_NAME\")" >/dev/null 2>&1; then
+            echo "Destroying $APP_NAME…"
+            fly apps destroy "$APP_NAME" --yes
+            echo "✓ $APP_NAME destroyed."
+          else
+            echo "App $APP_NAME not found — already gone."
+          fi

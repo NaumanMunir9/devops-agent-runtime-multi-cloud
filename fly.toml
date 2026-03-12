@@ -1,0 +1,47 @@
+# Fly.io app config — AI agent ephemeral sandbox runtime
+# One fly.toml per agent type; fly.toml is checked in per-PR environment.
+# Override app name at deploy time: fly deploy --app pr-${PR_NUMBER}-${AGENT_NAME}
+# -----------------------------------------------------------------------
+
+app            = "agent-runtime-sandbox"
+primary_region = "iad"  # us-east — closest to ECS us-east-1
+
+[build]
+  # Image is injected by GitHub Actions on deploy:
+  #   fly deploy --image $IMAGE_URI --app pr-${PR_NUMBER}-${AGENT}
+  image = "IMAGE_PLACEHOLDER"
+
+[env]
+  AGENT_ENV     = "sandbox"
+  LOG_LEVEL     = "debug"
+  PORT          = "8080"
+
+[http_service]
+  internal_port       = 8080
+  force_https         = true
+  auto_stop_machines  = true   # Scale to zero when idle — zero cost between PR checks
+  auto_start_machines = true   # Wake on first request
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type       = "requests"
+    hard_limit = 50
+    soft_limit = 40
+
+[[vm]]
+  memory = "1gb"
+  cpus   = 1
+
+[deploy]
+  strategy     = "bluegreen"   # Atomic cutover — still fast, no downtime
+  release_command = "/bin/sh -c 'echo sandbox deploy ok'"
+
+[checks]
+  [checks.agent_health]
+    grace_period    = "15s"
+    interval        = "30s"
+    method          = "get"
+    path            = "/health"
+    port            = 8080
+    timeout         = "5s"
+    type            = "http"

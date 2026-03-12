@@ -1,0 +1,108 @@
+name: Deploy — AWS ECS Fargate
+
+on:
+  workflow_dispatch:
+    inputs:
+      agent_name:
+        description: "Agent name (e.g. trade-analyzer)"
+        required: true
+        type: string
+      image_uri:
+        description: "Full OCI image URI (registry/repo:tag or @sha256:...)"
+        required: true
+        type: string
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options: [staging, production]
+        default: staging
+
+# Prevent concurrent deploys to the same environment
+concurrency:
+  group: deploy-ecs-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  id-token: write   # Required for OIDC → AWS
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.agent_name }} → ECS (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}   # Maps to GitHub Environment secrets
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ── OIDC — no long-lived keys stored in GitHub ──────────────────────────
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: GitHubActions-ECS-${{ inputs.agent_name }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # ── Render new task definition ─────────────────────────────────────────
+      - name: Fetch current task definition
+        id: fetch-task-def
+        run: |
+          CLUSTER="${{ inputs.agent_name }}-${{ inputs.environment }}-cluster"
+          SERVICE="${{ inputs.agent_name }}-${{ inputs.environment }}-service"
+
+          TASK_DEF_ARN=$(aws ecs describe-services \
+            --cluster "$CLUSTER" \
+            --services "$SERVICE" \
+            --region  "${{ env.AWS_REGION }}" \
+            --query   "services[0].taskDefinition" \
+            --output  text)
+
+          aws ecs describe-task-definition \
+            --task-definition "$TASK_DEF_ARN" \
+            --query "taskDefinition" \
+            --region "${{ env.AWS_REGION }}" > task-def.json
+
+          echo "task_def_family=$(jq -r '.family' task-def.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Render updated container image into task definition
+        id: render-task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-def.json
+          container-name: ${{ inputs.agent_name }}
+          image: ${{ inputs.image_uri }}
+
+      # ── Register + deploy ─────────────────────────────────────────────────
+      - name: Deploy to ECS Fargate
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render-task-def.outputs.task-definition }}
+          service:         ${{ inputs.agent_name }}-${{ inputs.environment }}-service
+          cluster:         ${{ inputs.agent_name }}-${{ inputs.environment }}-cluster
+          wait-for-service-stability: true
+          # Deployment circuit breaker is configured in Terraform.
+          # If the new revision fails health checks, ECS auto-rolls back.
+
+      # ── Post-deploy validation ─────────────────────────────────────────────
+      - name: Verify service is stable
+        run: |
+          aws ecs describe-services \
+            --cluster "${{ inputs.agent_name }}-${{ inputs.environment }}-cluster" \
+            --services "${{ inputs.agent_name }}-${{ inputs.environment }}-service" \
+            --region "${{ env.AWS_REGION }}" \
+            --query "services[0].{status:status,running:runningCount,desired:desiredCount,pending:pendingCount}" \
+            --output table
+
+      - name: Summary
+        run: |
+          echo "### ✅ ECS Deploy Complete" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Key | Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Agent | ${{ inputs.agent_name }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Image | \`${{ inputs.image_uri }}\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Environment | ${{ inputs.environment }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Cluster | ${{ inputs.agent_name }}-${{ inputs.environment }}-cluster |" >> "$GITHUB_STEP_SUMMARY"

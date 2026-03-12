@@ -1,0 +1,92 @@
+name: Deploy — GCP Cloud Run v2
+
+on:
+  workflow_dispatch:
+    inputs:
+      agent_name:
+        description: "Agent name (e.g. trade-analyzer)"
+        required: true
+        type: string
+      image_uri:
+        description: "Full OCI image URI"
+        required: true
+        type: string
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options: [staging, production]
+        default: staging
+
+concurrency:
+  group: deploy-cloud-run-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  id-token: write   # WIF — no long-lived GCP service account keys in GitHub
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.agent_name }} → Cloud Run (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    env:
+      GCP_REGION: us-central1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ── GCP Workload Identity Federation — no service account keys ─────────
+      - name: Authenticate to GCP via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account:            ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          # Format: projects/123/locations/global/workloadIdentityPools/github/providers/github
+          # Grants impersonation only to this repo + workflow
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      # ── Deploy to Cloud Run v2 ─────────────────────────────────────────────
+      - name: Deploy to Cloud Run
+        id: deploy
+        run: |
+          SERVICE_NAME="${{ inputs.agent_name }}-${{ inputs.environment }}"
+
+          gcloud run deploy "$SERVICE_NAME" \
+            --image       "${{ inputs.image_uri }}" \
+            --region      "${{ env.GCP_REGION }}" \
+            --project     "${{ secrets.GCP_PROJECT_ID }}" \
+            --platform    managed \
+            --no-allow-unauthenticated \
+            --quiet
+
+          # Capture deployed URL for summary
+          URL=$(gcloud run services describe "$SERVICE_NAME" \
+            --region  "${{ env.GCP_REGION }}" \
+            --project "${{ secrets.GCP_PROJECT_ID }}" \
+            --format  "value(status.url)")
+          echo "service_url=$URL" >> "$GITHUB_OUTPUT"
+
+      # ── Post-deploy health check ───────────────────────────────────────────
+      - name: Verify Cloud Run revision is serving
+        run: |
+          SERVICE_NAME="${{ inputs.agent_name }}-${{ inputs.environment }}"
+          REVISION=$(gcloud run services describe "$SERVICE_NAME" \
+            --region  "${{ env.GCP_REGION }}" \
+            --project "${{ secrets.GCP_PROJECT_ID }}" \
+            --format  "value(status.latestReadyRevisionName)")
+          echo "Latest serving revision: $REVISION"
+
+      - name: Summary
+        run: |
+          echo "### ✅ Cloud Run Deploy Complete" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Key | Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Agent | ${{ inputs.agent_name }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Image | \`${{ inputs.image_uri }}\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Environment | ${{ inputs.environment }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| URL | ${{ steps.deploy.outputs.service_url }} |" >> "$GITHUB_STEP_SUMMARY"

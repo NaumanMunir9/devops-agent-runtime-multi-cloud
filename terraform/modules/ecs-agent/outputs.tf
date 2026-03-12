@@ -1,0 +1,9 @@
+output "cluster_name"         { value = aws_ecs_cluster.main.name }
+output "cluster_arn"          { value = aws_ecs_cluster.main.arn }
+output "service_name"         { value = aws_ecs_service.agent.name }
+output "service_id"           { value = aws_ecs_service.agent.id }
+output "task_definition_arn"  { value = aws_ecs_task_definition.agent.arn }
+output "task_execution_role_arn" { value = aws_iam_role.task_execution.arn }
+output "task_role_arn"        { value = aws_iam_role.task.arn }
+output "agent_security_group_id" { value = aws_security_group.agent.id }
+output "cloudwatch_log_group" { value = aws_cloudwatch_log_group.agent.name }

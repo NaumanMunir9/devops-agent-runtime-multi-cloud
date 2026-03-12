@@ -1,0 +1,61 @@
+# ── Terraform ──────────────────────────────────────────────
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+*.tfplan
+tfplan
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Local tfvars — may contain secrets; never commit
+*.tfvars
+!*.tfvars.example
+
+# ── Container / Docker ─────────────────────────────────────
+.dockerignore.local
+*.tar
+
+# ── Environment & Secrets ──────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+.secrets/
+infisical.json
+
+# ── Fly.io ─────────────────────────────────────────────────
+.fly/
+.flyrc
+
+# ── AWS ────────────────────────────────────────────────────
+.aws/credentials
+aws-exports*.json
+
+# ── GCP ────────────────────────────────────────────────────
+gcloud-service-key*.json
+application_default_credentials.json
+
+# ── Scripts ────────────────────────────────────────────────
+scripts/.env.local
+
+# ── OS / IDE ───────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+
+# ── Logs ───────────────────────────────────────────────────
+*.log
+logs/
+npm-debug.log*

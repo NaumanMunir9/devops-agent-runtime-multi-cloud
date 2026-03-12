@@ -1,0 +1,45 @@
+# Daytona workspace definition — AI agent development environment
+# Provision with: daytona create https://github.com/NaumanMunir9/devops-agent-runtime-multi-cloud
+# -----------------------------------------------------------------------
+
+version: "1.0"
+
+name: agent-runtime-dev
+
+# Source repo — Daytona clones this and sets up the workspace
+source:
+  repository:
+    url: https://github.com/NaumanMunir9/devops-agent-runtime-multi-cloud
+    branch: main
+
+# Dev container spec — matches the agent runtime image for parity
+devcontainer:
+  image: mcr.microsoft.com/devcontainers/base:ubuntu-22.04
+
+  mounts:
+    - source: /var/run/docker.sock
+      target: /var/run/docker.sock
+      type: bind
+
+  features:
+    ghcr.io/devcontainers/features/aws-cli:1: {}
+    ghcr.io/devcontainers/features/gcloud-cli:1: {}
+    ghcr.io/devcontainers/features/terraform:1: {}
+    ghcr.io/devcontainers/features/docker-in-docker:2: {}
+
+  envFile: .env.sandbox  # local-only, gitignored
+
+  postCreateCommand: ./scripts/prerequisites.sh --skip-cloud-auth
+
+# VS Code extensions for the agent dev workflow
+customizations:
+  vscode:
+    extensions:
+      - hashicorp.terraform
+      - ms-azuretools.vscode-docker
+      - github.copilot
+      - eamodio.gitlens
+
+# Daytona sandbox lifecycle — ephemeral, auto-stop
+idle:
+  timeout: 2h   # Auto-pause after 2 hours of inactivity
